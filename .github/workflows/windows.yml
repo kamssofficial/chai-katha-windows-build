@@ -191,11 +191,14 @@ jobs:
           $version = '${{ inputs.version }}'
           $setup = Get-ChildItem "dist\ChaiKathaCounterSetup-*.exe" | Select-Object -First 1
           $sha = (Get-FileHash $setup.FullName -Algorithm SHA256).Hash.ToLower()
+          # The commit of the private source that was actually built, not this repo's: the
+          # checkout here is the source repo, so its HEAD is the honest answer.
+          $sourceCommit = (git rev-parse HEAD).Trim()
           @{
             version = $version
             sha256  = $sha
             source  = '${{ inputs.source_ref }}'
-            sourceCommit = '${{ github.sha }}'
+            sourceCommit = $sourceCommit
             run     = '${{ github.run_id }}'
             built   = (Get-Date).ToString('o')
           } | ConvertTo-Json | Set-Content dist\build.json -Encoding UTF8

@@ -21,7 +21,7 @@ on:
         description: 'Version to build (e.g. 1.0.50)'
         required: true
         default: '1.0.0'
-      ref:
+      source_ref:
         description: 'Commit or branch in kamssofficial/chai-katha-native to build'
         default: 'main'
       draft:
@@ -45,7 +45,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: kamssofficial/chai-katha-native
-          ref: ${{ inputs.ref }}
+          ref: ${{ inputs.source_ref }}
           ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
           persist-credentials: false
 
@@ -194,7 +194,7 @@ jobs:
           @{
             version = $version
             sha256  = $sha
-            source  = '${{ inputs.ref }}'
+            source  = '${{ inputs.source_ref }}'
             sourceCommit = '${{ github.sha }}'
             run     = '${{ github.run_id }}'
             built   = (Get-Date).ToString('o')
@@ -226,7 +226,7 @@ jobs:
           $version = '${{ inputs.version }}'
           $setup = Get-ChildItem "dist\ChaiKathaCounterSetup-*.exe" | Select-Object -First 1
           Compress-Archive -Path publish\ChaiKathaCounter.exe, update-watchdog.ps1 -DestinationPath "dist\ChaiKathaCounter-$version-portable.zip" -Force
-          $notes = "Native Windows counter $version, built from the private source at ${{ inputs.ref }}. This is a draft: it is not published, it is not the latest release, and nothing here is offered to the counter's updater."
+          $notes = "Native Windows counter $version, built from the private source at ${{ inputs.source_ref }}. This is a draft: it is not published, it is not the latest release, and nothing here is offered to the counter's updater."
           gh release create "v$version" --draft --title "Chai Katha Counter $version (draft)" --notes $notes $setup.FullName dist\build.json
           if ($LASTEXITCODE -ne 0) { throw "Drafting the release failed" }
           gh release upload "v$version" "dist\ChaiKathaCounter-$version-portable.zip" --clobber

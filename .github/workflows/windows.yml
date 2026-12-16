@@ -226,14 +226,15 @@ jobs:
           $version = '${{ inputs.version }}'
           $setup = Get-ChildItem "dist\ChaiKathaCounterSetup-*.exe" | Select-Object -First 1
           Compress-Archive -Path publish\ChaiKathaCounter.exe, update-watchdog.ps1 -DestinationPath "dist\ChaiKathaCounter-$version-portable.zip" -Force
+          # The checkout's origin is the private source repo, so every gh call names this repo.
           $notes = "Native Windows counter $version, built from the private source at ${{ inputs.source_ref }}. This is a draft: it is not published, it is not the latest release, and nothing here is offered to the counter's updater."
-          gh release create "v$version" --draft --title "Chai Katha Counter $version (draft)" --notes $notes $setup.FullName dist\build.json
+          gh release create "v$version" --repo kamssofficial/chai-katha-windows-build --draft --title "Chai Katha Counter $version (draft)" --notes $notes $setup.FullName dist\build.json
           if ($LASTEXITCODE -ne 0) { throw "Drafting the release failed" }
-          gh release upload "v$version" "dist\ChaiKathaCounter-$version-portable.zip" --clobber
+          gh release upload "v$version" --repo kamssofficial/chai-katha-windows-build "dist\ChaiKathaCounter-$version-portable.zip" --clobber
           if (Test-Path evidence) {
             $pngs = Get-ChildItem evidence\*.png | ForEach-Object { $_.FullName }
-            if ($pngs) { gh release upload "v$version" $pngs --clobber }
-            if (Test-Path evidence\bill-bytes.prn) { gh release upload "v$version" evidence\bill-bytes.prn --clobber }
+            if ($pngs) { gh release upload "v$version" --repo kamssofficial/chai-katha-windows-build $pngs --clobber }
+            if (Test-Path evidence\bill-bytes.prn) { gh release upload "v$version" --repo kamssofficial/chai-katha-windows-build evidence\bill-bytes.prn --clobber }
           }
-          gh release view "v$version" --json url,isDraft,assets | Out-File dist\draft.json
+          gh release view "v$version" --repo kamssofficial/chai-katha-windows-build --json url,isDraft,assets | Out-File dist\draft.json
           Get-Content dist\draft.json

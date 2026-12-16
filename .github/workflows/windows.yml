@@ -1,0 +1,239 @@
+# Builds the Chai Katha Windows counter from the private source repo and drafts its release.
+#
+# The source lives in the private repo kamssofficial/chai-katha-native and stays there: this
+# workflow checks that repo out with a read-only deploy key, builds it, runs the same proofs the
+# private workflow runs (self-tests, installer, a real click test on a Windows desktop, the update
+# guards, the printed bill rendered from its own bytes), and drafts a release in THIS repo.
+#
+# A draft is offered to nobody. The counter's updater reads
+# kamssofficial/chai-katha-counter-native/releases/latest, and a draft is not part of that, so a
+# build reaches the shop only after a draft has been looked at and published by hand.
+#
+# Nothing of the shop's is in this repo: no menu, no prices, no data, no keys beyond the one
+# read-only deploy key. The settings the click test uses come from the private checkout.
+
+name: Windows counter
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to build (e.g. 1.0.50)'
+        required: true
+        default: '1.0.0'
+      ref:
+        description: 'Commit or branch in kamssofficial/chai-katha-native to build'
+        default: 'main'
+      draft:
+        description: 'Draft a release in this repo when every proof passes (a draft reaches no counter)'
+        default: 'true'
+
+permissions:
+  contents: write
+
+env:
+  DOTNET_NOLOGO: '1'
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      # A read-only deploy key, valid for the one source repo and nothing else. It cannot write
+      # there, cannot read any other repo, and cannot touch settings.
+      - name: Source (private repo, read-only deploy key)
+        uses: actions/checkout@v4
+        with:
+          repository: kamssofficial/chai-katha-native
+          ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Build
+        run: dotnet build ChaiKatha.Desktop/ChaiKatha.Desktop.csproj -c Release -p:Version=${{ inputs.version }}
+
+      - name: Self-tests (screens and receipt bytes)
+        shell: pwsh
+        run: |
+          dotnet run --project ChaiKatha.Tests/ChaiKatha.Tests.csproj -c Release 2>&1 | Tee-Object -FilePath selftest.log
+          # A pipe hides the test program's exit code behind Tee-Object, which is how five
+          # failing checks once slipped through a green build. Read it back explicitly.
+          if ($LASTEXITCODE -ne 0) { throw "Self-tests failed (exit $LASTEXITCODE) - see selftest.log above." }
+
+      - name: Publish the counter
+        run: >
+          dotnet publish ChaiKatha.Desktop/ChaiKatha.Desktop.csproj -c Release -r win-x64
+          --self-contained true -p:Version=${{ inputs.version }}
+          -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true
+          -p:EnableCompressionInSingleFile=true -p:DebugType=none
+          -o publish
+
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress -y
+
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path $iscc)) { $iscc = 'C:\Program Files\Inno Setup 6\ISCC.exe' }
+          & $iscc "/DAppVersion=${{ inputs.version }}" "/DSourceExe=$PWD\publish\ChaiKathaCounter.exe" "installer\ChaiKathaCounter.iss"
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
+          Get-ChildItem dist
+
+      - name: A printer that captures the paper
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force C:\ck | Out-Null
+          $spool = 'C:\ck\bill.prn'
+          Add-PrinterPort -Name $spool -ErrorAction SilentlyContinue
+          $made = $false
+          foreach ($drv in @('Generic / Text Only', 'Microsoft Print To PDF')) {
+            try { Add-PrinterDriver -Name $drv -ErrorAction SilentlyContinue } catch { }
+            try {
+              Add-Printer -Name 'CK Capture' -DriverName $drv -PortName $spool -ErrorAction Stop
+              Write-Host "printer created with driver: $drv"
+              $made = $true
+              break
+            } catch {
+              Write-Host "driver '$drv' did not work: $_"
+            }
+          }
+          if (-not $made) {
+            rundll32 printui.dll,PrintUIEntry /if /b "CK Capture" /f "$env:windir\inf\ntprint.inf" /r "$spool" /m "Generic / Text Only"
+            Start-Sleep -Seconds 3
+          }
+          Get-Printer | Format-Table Name, DriverName, PortName
+
+      # The shop's own name and address stay in the private repo; this writes the same settings
+      # file the counter PC has, so the click test prints what he prints.
+      - name: Settings the way the counter PC has them
+        shell: pwsh
+        run: |
+          if (-not (Test-Path .\scripts\write-test-settings.ps1)) { throw "The source checkout has no scripts\write-test-settings.ps1." }
+          & .\scripts\write-test-settings.ps1
+
+      - name: Install it, silently, like he would
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem "dist\ChaiKathaCounterSetup-*.exe" | Select-Object -First 1
+          Start-Process -FilePath $setup.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/NOICONS' -Wait
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs\ChaiKathaCounter\ChaiKathaCounter.exe'
+          if (-not (Test-Path $exe)) { throw "The installer did not put the app where it should." }
+          Write-Host "installed: $exe"
+
+      - name: Click test on a real Windows desktop
+        id: click
+        shell: pwsh
+        run: |
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs\ChaiKathaCounter\ChaiKathaCounter.exe'
+          & .\scripts\click-test.ps1 -Exe $exe -OutDir "$PWD\evidence" -Spool 'C:\ck\bill.prn'
+
+      - name: An update must not take the window away mid-order
+        id: busy
+        shell: pwsh
+        run: |
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs\ChaiKathaCounter\ChaiKathaCounter.exe'
+          & .\scripts\busy-guard-test.ps1 -Exe $exe -OutDir "$PWD\evidence"
+
+      - name: Every table and every dish reachable, and the click opens the table under the pointer
+        id: scroll
+        shell: pwsh
+        run: |
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs\ChaiKathaCounter\ChaiKathaCounter.exe'
+          & .\scripts\scroll-test.ps1 -Exe $exe -OutDir "$PWD\evidence"
+
+      - name: How fast it opens and responds, and that it fits the screen
+        id: perf
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs\ChaiKathaCounter\ChaiKathaCounter.exe'
+          & .\scripts\perf-test.ps1 -Exe $exe -OutDir "$PWD\evidence"
+
+      - name: Render the printed bill from its own bytes
+        id: render
+        shell: pwsh
+        run: |
+          python -m pip install --quiet pillow
+          python scripts/render_receipt.py evidence\bill-bytes.prn evidence\bill-print.png
+          if (Test-Path evidence\kot-bytes.prn) { python scripts/render_receipt.py evidence\kot-bytes.prn evidence\kot-print.png }
+          Get-ChildItem evidence | Format-Table Name, Length
+
+      - name: A bad update must not leave a dead window
+        id: rollback
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs\ChaiKathaCounter\ChaiKathaCounter.exe'
+          & .\scripts\rollback-test.ps1 -Exe $exe -OutDir "$PWD\evidence"
+
+      - name: A dummy bill with two dishes of the same name, so the codes can be read
+        shell: pwsh
+        run: |
+          dotnet run --project ChaiKatha.Tests/ChaiKatha.Tests.csproj -c Release -- --dummy-receipt evidence\dummy-duplicate-codes.prn
+          python scripts/render_receipt.py evidence\dummy-duplicate-codes.prn evidence\dummy-duplicate-codes.png
+
+      - name: Keep the evidence in the run log
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path evidence) { Get-ChildItem evidence | Format-Table Name, Length }
+          if (Test-Path selftest.log) { Get-Content selftest.log | Select-Object -Last 40 }
+
+      - name: What this build is
+        if: ${{ success() && inputs.draft == 'true' }}
+        shell: pwsh
+        run: |
+          $version = '${{ inputs.version }}'
+          $setup = Get-ChildItem "dist\ChaiKathaCounterSetup-*.exe" | Select-Object -First 1
+          $sha = (Get-FileHash $setup.FullName -Algorithm SHA256).Hash.ToLower()
+          @{
+            version = $version
+            sha256  = $sha
+            source  = '${{ inputs.ref }}'
+            sourceCommit = '${{ github.sha }}'
+            run     = '${{ github.run_id }}'
+            built   = (Get-Date).ToString('o')
+          } | ConvertTo-Json | Set-Content dist\build.json -Encoding UTF8
+          Get-Content dist\build.json
+
+      # The gate, checked here so a skip can never be silent: every proof must have run and passed.
+      # A build that failed a proof drafts nothing, and says which one.
+      - name: Draft the release
+        if: ${{ success() && inputs.draft == 'true' }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $proofs = [ordered]@{
+            click    = '${{ steps.click.outcome }}'
+            busy     = '${{ steps.busy.outcome }}'
+            scroll   = '${{ steps.scroll.outcome }}'
+            perf     = '${{ steps.perf.outcome }}'
+            render   = '${{ steps.render.outcome }}'
+            rollback = '${{ steps.rollback.outcome }}'
+          }
+          $bad = $proofs.GetEnumerator() | Where-Object { $_.Value -ne 'success' }
+          if ($bad) {
+            $why = ($bad | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ', '
+            throw "Not drafting: these proofs did not pass: $why"
+          }
+          Write-Host "All proofs passed: $($proofs.Keys -join ', ')"
+          $version = '${{ inputs.version }}'
+          $setup = Get-ChildItem "dist\ChaiKathaCounterSetup-*.exe" | Select-Object -First 1
+          Compress-Archive -Path publish\ChaiKathaCounter.exe, update-watchdog.ps1 -DestinationPath "dist\ChaiKathaCounter-$version-portable.zip" -Force
+          $notes = "Native Windows counter $version, built from the private source at ${{ inputs.ref }}. This is a draft: it is not published, it is not the latest release, and nothing here is offered to the counter's updater."
+          gh release create "v$version" --draft --title "Chai Katha Counter $version (draft)" --notes $notes $setup.FullName dist\build.json
+          if ($LASTEXITCODE -ne 0) { throw "Drafting the release failed" }
+          gh release upload "v$version" "dist\ChaiKathaCounter-$version-portable.zip" --clobber
+          if (Test-Path evidence) {
+            $pngs = Get-ChildItem evidence\*.png | ForEach-Object { $_.FullName }
+            if ($pngs) { gh release upload "v$version" $pngs --clobber }
+            if (Test-Path evidence\bill-bytes.prn) { gh release upload "v$version" evidence\bill-bytes.prn --clobber }
+          }
+          gh release view "v$version" --json url,isDraft,assets | Out-File dist\draft.json
+          Get-Content dist\draft.json
